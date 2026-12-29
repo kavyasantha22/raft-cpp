@@ -1,7 +1,8 @@
 #pragma once
 
-#include <variant>
 #include "types.hpp"
+#include <variant>
+#include <vector>
 
 namespace Raft {
 struct VoteRequest {
@@ -12,11 +13,17 @@ struct VoteRequest {
 };
 
 struct VoteResponse {
-
+    NodeId nodeId;
+    Term currentTerm;
+    bool voteGranted;
 };
 
 struct LogRequest {
-
+    NodeId leaderId;
+    Term leaderTerm;
+    LogLength prefixLength;
+    Term prefixTerm;
+    std::vector<LogEntry> suffix;
 };
 
 

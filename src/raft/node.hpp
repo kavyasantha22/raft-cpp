@@ -22,7 +22,7 @@ enum class Role {
 
 class Node {
 public:
-    Node(std::vector<Node*> nodes);
+    Node(size_t clusterSize);
 
     void run();
     void recover();
@@ -30,7 +30,7 @@ public:
 private:
     // Node configuration
     NodeId id;
-    std::vector<Node*> nodes;
+    std::size_t clusterSize;
 
     // Persistent state
     Term currentTerm = 0;
@@ -47,8 +47,8 @@ private:
     std::unordered_set<NodeId> votesReceived;
 
     // Replication state
-    std::vector<LogIndex> sentLength;
-    std::vector<LogIndex> ackedLength;
+    std::vector<LogLength> sentLength;
+    std::vector<LogLength> ackedLength;
 
     // Timers
     Clock::time_point electionDeadline;
@@ -57,6 +57,9 @@ private:
 
     // Communication
     std::queue<Message> incomingMessages;
+
+    // State transitions
+    void enter_new_term(Term newTerm);
 
     // Election
     void start_election();
@@ -70,8 +73,13 @@ private:
     void handle_heartbeat_timeout();
 
     // Communication
-    void send_message(Message message);
-    void handle_message(Message message);
+    void send_message(NodeId destId, Message message);
+    void handle_message(VoteRequest message);
+    void handle_message(VoteResponse message);
+    void handle_message(LogRequest message);
+    void handle_message(LogResponse message);
+    void append_entries(NodeId followerId);
+
 
     // State machine
     void apply_committed_entries();

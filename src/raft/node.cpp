@@ -1,4 +1,6 @@
 #include "node.hpp"
+#include "message.hpp"
+#include "types.hpp"
 #include <chrono>
 #include <random>
 #include <utility>
@@ -11,10 +13,10 @@ constexpr auto electionLowerBoundMS = 250;
 constexpr auto electionUpperBoundMS = 500;
 
 
-Node::Node(std::vector<Node*> clusterNodes)
-    :   nodes(std::move(clusterNodes)),
-        sentLength(nodes.size(), 0),
-        ackedLength(nodes.size(), 0) {
+Node::Node(size_t clusterSize)
+    :   clusterSize(clusterSize),
+        sentLength(clusterSize, 0),
+        ackedLength(clusterSize, 0) {
 
 }
 
@@ -32,7 +34,9 @@ void Node::run(){
             Message message = std::move(incomingMessages.front());
             incomingMessages.pop();
 
-            handle_message(std::move(message));
+            std::visit([this](auto message){
+                handle_message(message);
+            }, std::move(message));
         }
 
         apply_committed_entries();
@@ -47,6 +51,12 @@ void Node::recover(){
     std::fill(ackedLength.begin(), ackedLength.end(), 0);
 }
 
+void Node::enter_new_term(Term newTerm){
+    currentTerm = newTerm;
+    role = Role::Follower;
+    votedFor = std::nullopt;
+    electionDeadline = Clock::now() + random_election_timeout();
+}
 
 bool Node::is_election_timeout(){
     return Clock::now() > electionDeadline;
@@ -55,8 +65,8 @@ bool Node::is_election_timeout(){
 void Node::handle_election_timeout(){
     start_election();
     Message voteRequestMessage = construct_vote_request_message();
-    for (Node* node: nodes){
-        if (node != this) send_message(std::move(voteRequestMessage));
+    for (NodeId nodeId = 0; nodeId < clusterSize; nodeId++){
+        if (nodeId != id) send_message(nodeId, std::move(voteRequestMessage));
     }
     electionDeadline = electionDeadline + random_election_timeout();
 }
@@ -100,16 +110,101 @@ void Node::handle_heartbeat_timeout(){
 
 }
 
-void Node::send_message(Message message){
+void Node::send_message(NodeId destId, Message message){
 
 }
 
+void Node::handle_message(VoteRequest message){
+    int candidateId = message.candidateId;
+    int candidateTerm = message.term;
+    int candidateLogTerm = message.logTerm;
+    int candidateLogLength = message.logLength;
 
-void Node::handle_message(Message message){
+    if (candidateTerm > currentTerm){
+        enter_new_term(candidateTerm);
+    }
+
+    Term lastTerm = 0;
+    if (log.size() > 0){
+        lastTerm = log.back().term;
+    }
+
+    bool logOk =
+        (candidateLogTerm > lastTerm) ||
+        (candidateTerm == lastTerm && candidateLogLength > log.size());
+
+    VoteResponse response_message {
+        .nodeId = id,
+        .currentTerm = currentTerm
+    };
+
+    if (candidateTerm > currentTerm && logOk){
+        votedFor = candidateId;
+        response_message.voteGranted = true;
+    }else{
+        response_message.voteGranted = false;
+    }
+
+    send_message(candidateId, std::move(response_message));
+}
+
+void Node::handle_message(VoteResponse message){
+    NodeId senderId = message.nodeId;
+    Term senderTerm = message.currentTerm;
+    bool voteGranted = message.voteGranted;
+    if (role == Role::Candidate
+        && senderTerm == currentTerm
+        && voteGranted
+    ){
+        votesReceived.insert(senderId);
+        if (votesReceived.size() >= clusterSize / 2 + 1){
+            // become leader
+            role = Role::Leader;
+            currentLeader = id;
+
+            // assert leadership to other nodes
+            for (NodeId nodeId = 0; nodeId < clusterSize; nodeId++){
+                if (nodeId == id) continue;
+                sentLength[nodeId] = log.size();
+                ackedLength[nodeId] = 0;
+                append_entries(nodeId);
+            }
+        }
+    }else if (senderTerm > currentTerm){
+        enter_new_term(senderTerm);
+    }
+}
+
+void Node::handle_message(LogRequest message){
+
+}
+
+void Node::handle_message(LogResponse message){
 
 }
 
 void Node::apply_committed_entries(){
 
+}
+
+void Node::append_entries(NodeId followerId){
+    LogLength prefixLength = sentLength[followerId];
+    std::vector<LogEntry> suffix;
+    for (LogLength i = prefixLength; i < log.size(); i++){
+        suffix.push_back(log[i]);
+    }
+
+    Term prefixTerm = 0;
+    if (prefixLength > 0){
+        prefixTerm = log[prefixLength - 1].term;
+    }
+    LogRequest logRequestMessage = {
+        .leaderId = id,
+        .leaderTerm = currentTerm,
+        .prefixLength = prefixLength,
+        .prefixTerm = prefixTerm,
+        .suffix = std::move(suffix)
+    };
+    send_message(followerId, logRequestMessage);
 }
 };
