@@ -40,8 +40,8 @@ private:
     // Volatile state
     Role role = Role::Follower;
     std::optional<NodeId> currentLeader;
-    uint32_t commitLength = 0;
-    uint32_t appliedLength = 0;
+    LogLength commitLength = 0;
+    LogLength appliedLength = 0;
 
     // Election state
     std::unordered_set<NodeId> votesReceived;
@@ -78,8 +78,15 @@ private:
     void handle_message(VoteResponse message);
     void handle_message(LogRequest message);
     void handle_message(LogResponse message);
-    void append_entries(NodeId followerId);
+    void replicate_log(NodeId followerId);
 
+    // Logs
+    void append_entries(
+        LogLength prefixLength,
+        LogLength leaderCommit,
+        std::vector<LogEntry> suffix
+    );
+    void commit_log_entries();
 
     // State machine
     void apply_committed_entries();

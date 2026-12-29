@@ -115,10 +115,12 @@ void Node::send_message(NodeId destId, Message message){
 }
 
 void Node::handle_message(VoteRequest message){
-    int candidateId = message.candidateId;
-    int candidateTerm = message.term;
-    int candidateLogTerm = message.logTerm;
-    int candidateLogLength = message.logLength;
+    const auto& [
+        candidateId,
+        candidateTerm,
+        candidateLogLength,
+        candidateLogTerm
+    ] = message;
 
     if (candidateTerm > currentTerm){
         enter_new_term(candidateTerm);
@@ -149,9 +151,12 @@ void Node::handle_message(VoteRequest message){
 }
 
 void Node::handle_message(VoteResponse message){
-    NodeId senderId = message.nodeId;
-    Term senderTerm = message.currentTerm;
-    bool voteGranted = message.voteGranted;
+    const auto& [
+        senderId,
+        senderTerm,
+        voteGranted
+    ] = message;
+
     if (role == Role::Candidate
         && senderTerm == currentTerm
         && voteGranted
@@ -167,7 +172,7 @@ void Node::handle_message(VoteResponse message){
                 if (nodeId == id) continue;
                 sentLength[nodeId] = log.size();
                 ackedLength[nodeId] = 0;
-                append_entries(nodeId);
+                replicate_log(nodeId);
             }
         }
     }else if (senderTerm > currentTerm){
@@ -176,10 +181,69 @@ void Node::handle_message(VoteResponse message){
 }
 
 void Node::handle_message(LogRequest message){
+    const auto& [
+        leaderId,
+        leaderTerm,
+        leaderCommitLength,
+        prefixLength,
+        prefixTerm,
+        suffix
+    ] = message;
+    if (leaderTerm > currentTerm){
+        currentTerm = leaderTerm;
+        votedFor = std::nullopt;
+        electionDeadline = Clock::now() + random_election_timeout();
+    }
+    if (leaderTerm == currentTerm){
+        role = Role::Follower;
+        currentLeader = leaderId;
+    }
+    bool logOk =
+        (log.size() >= prefixLength)
+        && (prefixLength == 0 || log[prefixLength -1].term == prefixTerm);
 
+    LogResponse logResponseMessage {
+        .nodeId = id,
+        .currentTerm = currentTerm
+    };
+    if (leaderTerm == currentTerm && logOk){
+        append_entries(prefixLength, leaderCommitLength, suffix);
+        logResponseMessage.ackedLength = prefixLength + suffix.size();
+        logResponseMessage.success = true;
+    }else {
+        logResponseMessage.ackedLength = 0;
+        logResponseMessage.success = false;
+    }
+    send_message(leaderId, logResponseMessage);
 }
 
 void Node::handle_message(LogResponse message){
+    const auto& [
+        senderId,
+        senderTerm,
+        senderAckedLength,
+        success
+    ] = message;
+    if (senderTerm == currentTerm && role == Role::Leader){
+        if (success && senderAckedLength >=ackedLength[senderId]){
+            sentLength[senderId] = senderAckedLength;
+            ackedLength[senderId] = senderAckedLength;
+            commit_log_entries();
+        }
+    }else if (senderTerm > currentTerm){
+        enter_new_term(senderTerm);
+    }
+}
+
+void Node::append_entries(
+    LogLength prefixLength,
+    LogLength leaderCommitLength,
+    std::vector<LogEntry> suffix
+){
+
+}
+
+void Node::commit_log_entries(){
 
 }
 
@@ -187,7 +251,7 @@ void Node::apply_committed_entries(){
 
 }
 
-void Node::append_entries(NodeId followerId){
+void Node::replicate_log(NodeId followerId){
     LogLength prefixLength = sentLength[followerId];
     std::vector<LogEntry> suffix;
     for (LogLength i = prefixLength; i < log.size(); i++){
@@ -206,5 +270,8 @@ void Node::append_entries(NodeId followerId){
         .suffix = std::move(suffix)
     };
     send_message(followerId, logRequestMessage);
+
+    // set heartbeat deadline
+    heartbeatDeadline = Clock::now() + static_cast<std::chrono::milliseconds>(heartbeatLowerBoundMS);
 }
 };

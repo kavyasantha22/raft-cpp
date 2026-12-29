@@ -21,6 +21,7 @@ struct VoteResponse {
 struct LogRequest {
     NodeId leaderId;
     Term leaderTerm;
+    LogLength leaderCommitLength;
     LogLength prefixLength;
     Term prefixTerm;
     std::vector<LogEntry> suffix;
@@ -28,7 +29,10 @@ struct LogRequest {
 
 
 struct LogResponse {
-
+    NodeId nodeId;
+    Term currentTerm;
+    LogLength ackedLength;
+    bool success;
 };
 
 using Message = std::variant<
