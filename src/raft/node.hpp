@@ -72,6 +72,7 @@ private:
     bool is_heartbeat_timeout();
     void handle_election_timeout();
     void handle_heartbeat_timeout();
+    void reset_election_deadline();
 
     // Communication
     void send_message(NodeId destId, Message message);

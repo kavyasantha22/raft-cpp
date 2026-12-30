@@ -56,11 +56,15 @@ void Node::enter_new_term(Term newTerm){
     currentTerm = newTerm;
     role = Role::Follower;
     votedFor = std::nullopt;
-    electionDeadline = Clock::now() + random_election_timeout();
+    reset_election_deadline();
 }
 
 bool Node::is_election_timeout(){
     return Clock::now() > electionDeadline;
+}
+
+void Node::reset_election_deadline(){
+    electionDeadline = electionDeadline + random_election_timeout();
 }
 
 void Node::handle_election_timeout(){
@@ -70,7 +74,7 @@ void Node::handle_election_timeout(){
     for (NodeId nodeId = 0; nodeId < clusterSize; nodeId++){
         if (nodeId != this->id) send_message(nodeId, std::move(voteRequestMessage));
     }
-    electionDeadline = electionDeadline + random_election_timeout();
+    reset_election_deadline();
 }
 
 void Node::start_election(){
@@ -227,7 +231,7 @@ void Node::handle_message(LogRequest message){
     if (leaderTerm > currentTerm){
         currentTerm = leaderTerm;
         votedFor = std::nullopt;
-        electionDeadline = Clock::now() + random_election_timeout();
+        reset_election_deadline();
     }
     if (leaderTerm == currentTerm){
         role = Role::Follower;
