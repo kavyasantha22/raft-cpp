@@ -60,6 +60,7 @@ private:
 
     // State transitions
     void enter_new_term(Term newTerm);
+    void reset_heartbeat_deadline();
 
     // Election
     void start_election();
@@ -74,6 +75,7 @@ private:
 
     // Communication
     void send_message(NodeId destId, Message message);
+    void handle_message(ClientRequest message);
     void handle_message(VoteRequest message);
     void handle_message(VoteResponse message);
     void handle_message(LogRequest message);
@@ -87,6 +89,7 @@ private:
         std::vector<LogEntry> suffix
     );
     void commit_log_entries();
+    bool is_quorum_acked(LogLength newCommitLength);
 
     // State machine
     void apply_committed_entries();

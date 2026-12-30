@@ -5,6 +5,12 @@
 #include <vector>
 
 namespace Raft {
+
+struct ClientRequest {
+    int clientId;
+    std::string command;
+};
+
 struct VoteRequest {
     NodeId candidateId;
     Term term;
@@ -36,6 +42,7 @@ struct LogResponse {
 };
 
 using Message = std::variant<
+    ClientRequest,
     VoteRequest,
     VoteResponse,
     LogRequest,

@@ -11,7 +11,7 @@ using Term = std::uint64_t;
 using LogLength = std::uint64_t;
 
 struct LogEntry {
-    std::string message;
+    std::string command;
     Term term;
 };
 
