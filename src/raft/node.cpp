@@ -2,6 +2,7 @@
 #include "message.hpp"
 #include "types.hpp"
 #include <chrono>
+#include <optional>
 #include <random>
 #include <utility>
 #include <algorithm>
@@ -56,6 +57,7 @@ void Node::enter_new_term(Term newTerm){
     currentTerm = newTerm;
     role = Role::Follower;
     votedFor = std::nullopt;
+    currentLeader = std::nullopt;
     reset_election_deadline();
 }
 
@@ -64,11 +66,10 @@ bool Node::is_election_timeout(){
 }
 
 void Node::reset_election_deadline(){
-    electionDeadline = electionDeadline + random_election_timeout();
+    electionDeadline = Clock::now() + random_election_timeout();
 }
 
 void Node::handle_election_timeout(){
-    assert(role == Role::Candidate);
     start_election();
     Message voteRequestMessage = construct_vote_request_message();
     for (NodeId nodeId = 0; nodeId < clusterSize; nodeId++){
@@ -79,19 +80,20 @@ void Node::handle_election_timeout(){
 
 void Node::start_election(){
     currentTerm++;
+    currentLeader = std::nullopt;
     role = Role::Candidate;
     votedFor = id;
-    votesReceived.insert(id);
+    votesReceived = {id};
 }
 
-Message Node::construct_vote_request_message(){
+VoteRequest Node::construct_vote_request_message(){
     Term lastTerm = 0;
     if (log.size() > 0){
         lastTerm = log.back().term;
     }
 
     VoteRequest message = {
-        .candidateId = id,
+        .candidateId = this->id,
         .term = currentTerm,
         .logLength = log.size(),
         .logTerm = lastTerm
@@ -113,7 +115,6 @@ bool Node::is_heartbeat_timeout(){
 }
 
 void Node::handle_heartbeat_timeout(){
-    assert(currentLeader == this->id);
     for (NodeId nodeId = 0; nodeId < clusterSize; nodeId++){
         if (nodeId == this->id) continue;
         replicate_log(nodeId);
@@ -122,7 +123,8 @@ void Node::handle_heartbeat_timeout(){
 }
 
 void Node::reset_heartbeat_deadline(){
-    heartbeatDeadline = Clock::now() + static_cast<std::chrono::milliseconds>(heartbeatLowerBoundMS);
+    heartbeatDeadline = Clock::now() +
+        static_cast<std::chrono::milliseconds>(heartbeatLowerBoundMS);
 }
 
 // void Node::send_message(NodeId destId, Message message){
@@ -171,20 +173,21 @@ void Node::handle_message(VoteRequest message){
 
     bool logOk =
         (candidateLogTerm > lastTerm) ||
-        (candidateTerm == lastTerm && candidateLogLength > log.size());
+        (candidateLogTerm == lastTerm && candidateLogLength >= log.size());
 
-    VoteResponse response_message {
+    VoteResponse responseMessage {
         .nodeId = id,
         .currentTerm = currentTerm,
         .voteGranted = false
     };
 
-    if (candidateTerm > currentTerm && logOk){
+    if (candidateTerm == currentTerm && logOk && (!votedFor || votedFor == candidateId)){
         votedFor = candidateId;
-        response_message.voteGranted = true;
+        responseMessage.voteGranted = true;
+        reset_election_deadline();
     }
 
-    send_message(candidateId, std::move(response_message));
+    send_message(candidateId, std::move(responseMessage));
 }
 
 void Node::handle_message(VoteResponse message){
@@ -202,7 +205,7 @@ void Node::handle_message(VoteResponse message){
         if (votesReceived.size() >= clusterSize / 2 + 1){
             // become leader
             role = Role::Leader;
-            currentLeader = id;
+            currentLeader = this->id;
 
             // assert leadership to other nodes
             for (NodeId nodeId = 0; nodeId < clusterSize; nodeId++){
@@ -229,25 +232,27 @@ void Node::handle_message(LogRequest message){
     ] = message;
 
     if (leaderTerm > currentTerm){
-        currentTerm = leaderTerm;
-        votedFor = std::nullopt;
-        reset_election_deadline();
+        enter_new_term(leaderTerm);
     }
+
     if (leaderTerm == currentTerm){
         role = Role::Follower;
         currentLeader = leaderId;
     }
 
-    bool logOk =
-        (log.size() >= prefixLength)
+    bool logOk = (log.size() >= prefixLength)
         && (prefixLength == 0 || log[prefixLength -1].term == prefixTerm);
 
     LogResponse logResponseMessage {
-        .nodeId = id,
+        .nodeId = this->id,
         .currentTerm = currentTerm,
         .ackedLength = 0,
         .success = false
     };
+
+
+    if (leaderTerm == currentTerm)
+        reset_election_deadline();
 
     if (leaderTerm == currentTerm && logOk){
         append_entries(prefixLength, leaderCommitLength, suffix);
@@ -268,10 +273,11 @@ void Node::handle_message(LogResponse message){
 
     if (senderTerm == currentTerm && role == Role::Leader){
         if (success && senderAckedLength >=ackedLength[senderId]){
-            sentLength[senderId] = senderAckedLength;
-            ackedLength[senderId] = senderAckedLength;
+            LogLength newAckedLength = std::max(ackedLength[senderId], senderAckedLength);
+            sentLength[senderId] = newAckedLength;
+            ackedLength[senderId] = newAckedLength;
             commit_log_entries();
-        }else if (sentLength[senderId] > 0){
+        }else if (!success && sentLength[senderId] > 0){
             sentLength[senderId] = sentLength[senderId] - 1;
             replicate_log(senderId);
         }
@@ -287,7 +293,8 @@ void Node::append_entries(
 ){
     if (suffix.size() > 0 && log.size() > prefixLength){
         size_t idx = std::min(log.size(), (size_t) prefixLength + suffix.size()) - 1;
-        // The log is only cut only when there's an inconsistency between last entry of suffix
+
+        // The log is cut only when there's inconsistency between last entry of suffix
         // and last entry of node's log. This is sufficient because of Log Matching Property.
         if (log[idx].term != suffix[idx - prefixLength].term){
             log.resize(prefixLength);
@@ -316,13 +323,13 @@ bool Node::is_quorum_acked(LogLength newCommitLength){
 void Node::commit_log_entries(){
     // TODO: optimise with binary search (it's monotonic).
     LogLength newCommitLength = commitLength + 1;
-    while (newCommitLength < log.size()){
+    while (newCommitLength <= log.size()){
         if (!is_quorum_acked(newCommitLength)) break;
         newCommitLength++;
     }
     newCommitLength--;
 
-    // the second condition is subtle and is needed to maintain
+    // the second condition is subtle and needed to maintain
     // leader completeness property and state machine safety.
     if (newCommitLength > commitLength
         && log[newCommitLength - 1].term == currentTerm
@@ -331,14 +338,14 @@ void Node::commit_log_entries(){
     }
 }
 
-
 void Node::apply_committed_entries(){
-
+    while (appliedLength < commitLength){
+        // do something then update commitlength
+        appliedLength++;
+    }
 }
 
-
-void Node::replicate_log(NodeId followerId){
-    assert(followerId != this->id);
+LogRequest Node::construct_log_request(NodeId followerId){
     LogLength prefixLength = sentLength[followerId];
     std::vector<LogEntry> suffix;
     for (LogLength i = prefixLength; i < log.size(); i++){
@@ -357,6 +364,11 @@ void Node::replicate_log(NodeId followerId){
         .prefixTerm = prefixTerm,
         .suffix = std::move(suffix)
     };
+    return logRequestMessage;
+}
+
+void Node::replicate_log(NodeId followerId){
+    LogRequest logRequestMessage = construct_log_request(followerId);
     send_message(followerId, logRequestMessage);
 }
 };

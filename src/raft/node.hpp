@@ -64,7 +64,7 @@ private:
 
     // Election
     void start_election();
-    Message construct_vote_request_message();
+    VoteRequest construct_vote_request_message();
 
     // Timers
     std::chrono::milliseconds random_election_timeout();
@@ -82,6 +82,7 @@ private:
     void handle_message(LogRequest message);
     void handle_message(LogResponse message);
     void replicate_log(NodeId followerId);
+    LogRequest construct_log_request(NodeId followerId);
 
     // Logs
     void append_entries(
